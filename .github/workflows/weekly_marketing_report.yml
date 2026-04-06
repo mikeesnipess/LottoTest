@@ -1,0 +1,62 @@
+# Monday 06:00 UTC — post weekly marketing report to Slack.
+# Required repo secret: SLACK_WEBHOOK_URL (Incoming Webhook from your Slack app).
+# Optional repo variable: MARKETING_DATA_DIR (default in workflow: ./data)
+#
+# Place the three CSV exports in ./data/ in the repo, or fork the job to download
+# from your warehouse / GCS / S3 before running the script.
+
+name: Weekly marketing report
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run report and post to Slack
+        id: report
+        if: ${{ secrets.SLACK_WEBHOOK_URL != '' }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          DIR="${{ vars.MARKETING_DATA_DIR }}"
+          export MARKETING_DATA_DIR="${DIR:-data}"
+          python deliver_weekly_report.py --post-slack --json-out weekly_report.json \
+            --title "Weekly marketing pulse (automated)"
+
+      - name: Upload report JSON
+        if: ${{ steps.report.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-marketing-report
+          path: weekly_report.json
+          retention-days: 30
+
+      - name: Missing Slack secret
+        if: ${{ secrets.SLACK_WEBHOOK_URL == '' }}
+        run: |
+          echo "::warning::SLACK_WEBHOOK_URL secret is not configured; skipping post."
+          DIR="${{ vars.MARKETING_DATA_DIR }}"
+          export MARKETING_DATA_DIR="${DIR:-data}"
+          python deliver_weekly_report.py --dry-run || true
+
+      - name: Slack failure ping
+        if: ${{ failure() && secrets.SLACK_WEBHOOK_URL != '' }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          curl -sS -X POST -H 'Content-type: application/json' \
+            --data '{"text":":warning: *Marketing report workflow failed* — check GitHub Actions logs."}' \
+            "$SLACK_WEBHOOK_URL"
